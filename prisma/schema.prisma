@@ -1,0 +1,435 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ----------------------------------------------------
+// ENUMS
+// ----------------------------------------------------
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELLED
+}
+
+enum UserStatus {
+  PENDING_VERIFICATION
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  MANAGER
+  STAFF
+  CUSTOM
+}
+
+enum CustomerType {
+  INDIVIDUAL
+  ENTERPRISE
+}
+
+enum ItemType {
+  PHYSICAL_PRODUCT
+  DIGITAL_SERVICE
+  SUBSCRIPTION_SERVICE
+}
+
+enum OrderStatus {
+  DRAFT
+  PENDING_PAYMENT
+  PAID
+  PROCESSING
+  COMPLETED
+  CANCELLED
+  REFUNDED
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  STRIPE_CREDIT_CARD
+  BANK_TRANSFER
+  CASH
+  MANUAL_ENTRY
+}
+
+enum SubscriptionTier {
+  FREE
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  LOGIN
+  LOGOUT
+  PERMISSION_OVERRIDE
+  EXPORT
+}
+
+// ----------------------------------------------------
+// 1. TENANT & SUBSCRIPTION MODEL
+// ----------------------------------------------------
+model Tenant {
+  id              String        @id @default(uuid()) @db.Uuid
+  name            String        @db.VarChar(100)
+  slug            String        @unique @db.VarChar(50)
+  domain          String?       @unique @db.VarChar(100)
+  status          TenantStatus  @default(TRIAL)
+  logoUrl         String?
+  currency        String        @default("USD") @db.VarChar(3)
+  timezone        String        @default("UTC") @db.VarChar(50)
+  trialEndsAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  subscription    TenantSubscription?
+  members         TenantMember[]
+  roles           Role[]
+  customers       Customer[]
+  categories      Category[]
+  items           CatalogItem[]
+  orders          Order[]
+  transactions    Transaction[]
+  auditLogs       AuditLog[]
+  invitations     TenantInvitation[]
+
+  @@index([status])
+  @@index([slug])
+}
+
+model SubscriptionPlan {
+  id                    String            @id @default(uuid()) @db.Uuid
+  tier                  SubscriptionTier  @unique
+  name                  String            @db.VarChar(50)
+  description           String?
+  monthlyPriceCents     Int
+  annualPriceCents      Int
+  maxEmployees          Int               @default(5)
+  maxCustomers          Int               @default(100)
+  maxProducts           Int               @default(50)
+  hasAdvancedReporting  Boolean           @default(false)
+  hasAuditTrails        Boolean           @default(false)
+  stripePriceIdMonthly  String?
+  stripePriceIdAnnual   String?
+  createdAt             DateTime          @default(now())
+  updatedAt             DateTime          @updatedAt
+
+  subscriptions         TenantSubscription[]
+}
+
+model TenantSubscription {
+  id                   String            @id @default(uuid()) @db.Uuid
+  tenantId             String            @unique @db.Uuid
+  tenant               Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  planId               String            @db.Uuid
+  plan                 SubscriptionPlan  @relation(fields: [planId], references: [id])
+  stripeCustomerId     String?           @unique
+  stripeSubscriptionId  String?          @unique
+  currentPeriodStart   DateTime
+  currentPeriodEnd     DateTime
+  cancelAtPeriodEnd    Boolean           @default(false)
+  createdAt            DateTime          @default(now())
+  updatedAt            DateTime          @updatedAt
+
+  @@index([tenantId])
+}
+
+// ----------------------------------------------------
+// 2. USER, AUTH & REFRESH TOKENS
+// ----------------------------------------------------
+model User {
+  id              String        @id @default(uuid()) @db.Uuid
+  email           String        @unique @db.VarChar(255)
+  passwordHash    String
+  firstName       String        @db.VarChar(50)
+  lastName        String        @db.VarChar(50)
+  phoneNumber     String?       @db.VarChar(25)
+  avatarUrl       String?
+  status          UserStatus    @default(PENDING_VERIFICATION)
+  emailVerified   Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  memberships     TenantMember[]
+  refreshTokens   RefreshToken[]
+  auditLogs       AuditLog[]
+
+  @@index([email])
+}
+
+model RefreshToken {
+  id              String        @id @default(uuid()) @db.Uuid
+  tokenHash       String        @unique
+  familyId        String        @db.Uuid
+  userId          String        @db.Uuid
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isRevoked       Boolean       @default(false)
+  ipAddress       String?       @db.VarChar(45)
+  userAgent       String?       @db.Text
+  expiresAt       DateTime
+  createdAt       DateTime      @default(now())
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+// ----------------------------------------------------
+// 3. MEMBERSHIP & RBAC
+// ----------------------------------------------------
+model TenantMember {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId          String        @db.Uuid
+  user            User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  roleType        MemberRole    @default(STAFF)
+  customRoleId    String?       @db.Uuid
+  customRole      Role?         @relation(fields: [customRoleId], references: [id], onDelete: SetNull)
+  jobTitle        String?       @db.VarChar(100)
+  department      String?       @db.VarChar(100)
+  joinedAt        DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  ordersCreated   Order[]       @relation("OrderCreatedBy")
+
+  @@unique([tenantId, userId])
+  @@index([tenantId])
+  @@index([userId])
+}
+
+model Role {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String        @db.VarChar(50)
+  description     String?
+  isSystem        Boolean       @default(false)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  permissions     RolePermission[]
+  members         TenantMember[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model Permission {
+  id              String        @id @default(uuid()) @db.Uuid
+  slug            String        @unique @db.VarChar(100)
+  resource        String        @db.VarChar(50)
+  action          String        @db.VarChar(50)
+  description     String?
+
+  rolePermissions RolePermission[]
+
+  @@index([slug])
+}
+
+model RolePermission {
+  roleId          String        @db.Uuid
+  role            Role          @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionId    String        @db.Uuid
+  permission      Permission    @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model TenantInvitation {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  email           String        @db.VarChar(255)
+  roleType        MemberRole    @default(STAFF)
+  token           String        @unique
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  createdAt       DateTime      @default(now())
+
+  @@index([tenantId])
+  @@index([token])
+}
+
+// ----------------------------------------------------
+// 4. CUSTOMER MANAGEMENT (CRM)
+// ----------------------------------------------------
+model Customer {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  type            CustomerType  @default(INDIVIDUAL)
+  name            String        @db.VarChar(100)
+  email           String        @db.VarChar(255)
+  phone           String?       @db.VarChar(25)
+  companyName     String?       @db.VarChar(100)
+  taxId           String?       @db.VarChar(50)
+  addressLine1    String?
+  addressLine2    String?
+  city            String?       @db.VarChar(50)
+  state           String?       @db.VarChar(50)
+  postalCode      String?       @db.VarChar(20)
+  country         String?       @db.VarChar(2)
+  notes           String?       @db.Text
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  orders          Order[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([tenantId, name])
+}
+
+// ----------------------------------------------------
+// 5. PRODUCTS & SERVICES CATALOG
+// ----------------------------------------------------
+model Category {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name            String        @db.VarChar(100)
+  slug            String        @db.VarChar(100)
+  description     String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items           CatalogItem[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+}
+
+model CatalogItem {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  categoryId      String?       @db.Uuid
+  category        Category?     @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  type            ItemType      @default(PHYSICAL_PRODUCT)
+  name            String        @db.VarChar(150)
+  sku             String        @db.VarChar(50)
+  description     String?       @db.Text
+  unitPriceCents  Int
+  costPriceCents  Int?
+  stockQuantity   Int           @default(0)
+  isActive        Boolean       @default(true)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  orderItems      OrderItem[]
+
+  @@unique([tenantId, sku])
+  @@index([tenantId])
+  @@index([tenantId, isActive])
+}
+
+// ----------------------------------------------------
+// 6. ORDERS & TRANSACTIONS
+// ----------------------------------------------------
+model Order {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orderNumber     String        @db.VarChar(50)
+  customerId      String        @db.Uuid
+  customer        Customer      @relation(fields: [customerId], references: [id])
+  createdById     String?       @db.Uuid
+  createdBy       TenantMember? @relation("OrderCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  status          OrderStatus   @default(DRAFT)
+  subtotalCents   Int
+  taxCents        Int           @default(0)
+  discountCents   Int           @default(0)
+  totalCents      Int
+  notes           String?       @db.Text
+  dueDate         DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  items           OrderItem[]
+  transactions    Transaction[]
+
+  @@unique([tenantId, orderNumber])
+  @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, customerId])
+}
+
+model OrderItem {
+  id              String        @id @default(uuid()) @db.Uuid
+  orderId         String        @db.Uuid
+  order           Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemId          String?       @db.Uuid
+  item            CatalogItem?  @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  itemName        String        @db.VarChar(150)
+  unitPriceCents  Int
+  quantity        Int
+  subtotalCents   Int
+  createdAt       DateTime      @default(now())
+
+  @@index([orderId])
+}
+
+model Transaction {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  orderId         String        @db.Uuid
+  order           Order         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  referenceCode   String        @unique @db.VarChar(100)
+  status          PaymentStatus @default(PENDING)
+  method          PaymentMethod @default(STRIPE_CREDIT_CARD)
+  amountCents     Int
+  currency        String        @default("USD") @db.VarChar(3)
+  externalTxId    String?       @db.VarChar(100)
+  gatewayResponse Json?         @db.JsonB
+  paidAt          DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([tenantId])
+  @@index([orderId])
+  @@index([tenantId, status])
+}
+
+// ----------------------------------------------------
+// 7. AUDIT LOGS & ACTIVITY TRACKING
+// ----------------------------------------------------
+model AuditLog {
+  id              String        @id @default(uuid()) @db.Uuid
+  tenantId        String        @db.Uuid
+  tenant          Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId          String?       @db.Uuid
+  user            User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action          AuditAction
+  entityName      String        @db.VarChar(50)
+  entityId        String        @db.VarChar(100)
+  oldValues       Json?         @db.JsonB
+  newValues       Json?         @db.JsonB
+  ipAddress       String?       @db.VarChar(45)
+  userAgent       String?       @db.Text
+  createdAt       DateTime      @default(now())
+
+  @@index([tenantId])
+  @@index([tenantId, entityName])
+  @@index([tenantId, createdAt])
+}
