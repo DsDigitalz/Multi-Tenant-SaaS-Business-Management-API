@@ -4,6 +4,7 @@ import { validateRequest } from '../../middlewares/validate.middleware';
 import { authenticateUser } from '../../middlewares/auth.middleware';
 import { requirePermissions } from '../../middlewares/rbac.middleware';
 import { Permissions } from '../../constants/permissions';
+import { checkQuota } from '../../middlewares/quota.middleware';
 import { createCustomerSchema, updateCustomerSchema } from './customer.validator';
 
 const router = Router();
@@ -14,6 +15,7 @@ router.post(
   '/',
   requirePermissions(Permissions.CUSTOMERS_CREATE),
   validateRequest({ body: createCustomerSchema }),
+  checkQuota('customers'),
   CustomerController.create
 );
 

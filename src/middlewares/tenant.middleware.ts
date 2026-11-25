@@ -45,7 +45,9 @@ export function tenantContextMiddleware() {
       req.baseUrl.endsWith('/auth') ||
       req.originalUrl.includes('/api/v1/auth/login') ||
       req.originalUrl.includes('/api/v1/auth/register') ||
-      req.originalUrl.includes('/api/v1/auth/refresh');
+      req.originalUrl.includes('/api/v1/auth/refresh') ||
+      req.originalUrl.includes('/api/v1/billing/webhook') ||
+      req.originalUrl.includes('/api/v1/billing/plans');
 
     if (!tenantIdentifier && isPublicRoute) {
       return next();

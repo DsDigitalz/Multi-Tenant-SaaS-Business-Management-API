@@ -4,6 +4,7 @@ import { validateRequest } from '../../middlewares/validate.middleware';
 import { authenticateUser } from '../../middlewares/auth.middleware';
 import { requirePermissions } from '../../middlewares/rbac.middleware';
 import { Permissions } from '../../constants/permissions';
+import { checkQuota } from '../../middlewares/quota.middleware';
 import {
   createCategorySchema,
   createCatalogItemSchema,
@@ -34,6 +35,7 @@ router.post(
   '/items',
   requirePermissions(Permissions.CATALOG_CREATE),
   validateRequest({ body: createCatalogItemSchema }),
+  checkQuota('products'),
   CatalogController.createItem
 );
 
