@@ -12,6 +12,7 @@ import { authRouter } from './modules/auth/auth.routes';
 import { memberRouter } from './modules/members/member.routes';
 import { customerRouter } from './modules/customers/customer.routes';
 import { catalogRouter } from './modules/catalog/catalog.routes';
+import { orderRouter } from './modules/orders/order.routes';
 
 export function createApp(): Application {
   const app = express();
@@ -56,6 +57,7 @@ export function createApp(): Application {
   app.use(`${env.API_PREFIX}/members`, memberRouter);
   app.use(`${env.API_PREFIX}/customers`, customerRouter);
   app.use(`${env.API_PREFIX}/catalog`, catalogRouter);
+  app.use(`${env.API_PREFIX}/orders`, orderRouter);
 
   const apiRouter = express.Router();
 
