@@ -5,7 +5,10 @@ import morgan from 'morgan';
 import { env } from './config/env.config';
 import { tenantContextMiddleware } from './middlewares/tenant.middleware';
 import { errorHandlerMiddleware } from './middlewares/error-handler.middleware';
+import { authenticateUser } from './middlewares/auth.middleware';
+import { requirePermissions } from './middlewares/rbac.middleware';
 import { ApiResponseBuilder } from './utils/api-response';
+import { authRouter } from './modules/auth/auth.routes';
 
 export function createApp(): Application {
   const app = express();
@@ -45,7 +48,9 @@ export function createApp(): Application {
   // 3. Mount Tenant Context Resolver for all API routes
   app.use(env.API_PREFIX, tenantContextMiddleware());
 
-  // 4. API Routes Mounting (Phase 1 Base Status & Tenant Echo)
+  // 4. API Routes Mounting
+  app.use(`${env.API_PREFIX}/auth`, authRouter);
+
   const apiRouter = express.Router();
 
   apiRouter.get('/tenant/current', (req: Request, res: Response) => {
@@ -59,6 +64,21 @@ export function createApp(): Application {
       )
     );
   });
+
+  // Example RBAC-protected endpoint to test permission gating
+  apiRouter.get(
+    '/protected/billing-report',
+    authenticateUser,
+    requirePermissions('billing:read'),
+    (req: Request, res: Response) => {
+      return res.status(200).json(
+        ApiResponseBuilder.success(
+          { reportId: 'rpt_123', status: 'CONFIDENTIAL_BILLING_DATA' },
+          'Billing report accessed successfully'
+        )
+      );
+    }
+  );
 
   app.use(env.API_PREFIX, apiRouter);
 

@@ -37,8 +37,16 @@ export function tenantContextMiddleware() {
       tenantIdentifier = req.query.tenantId;
     }
 
-    // Pass through if public health or docs check
-    const isPublicRoute = req.path === '/health' || req.path.startsWith('/docs');
+    // Pass through if public health, docs, or unauthenticated auth routes
+    const isPublicRoute =
+      req.path === '/health' ||
+      req.path.startsWith('/docs') ||
+      req.path.startsWith('/auth') ||
+      req.baseUrl.endsWith('/auth') ||
+      req.originalUrl.includes('/api/v1/auth/login') ||
+      req.originalUrl.includes('/api/v1/auth/register') ||
+      req.originalUrl.includes('/api/v1/auth/refresh');
+
     if (!tenantIdentifier && isPublicRoute) {
       return next();
     }
