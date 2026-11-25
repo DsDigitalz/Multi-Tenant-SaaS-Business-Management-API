@@ -9,6 +9,9 @@ import { authenticateUser } from './middlewares/auth.middleware';
 import { requirePermissions } from './middlewares/rbac.middleware';
 import { ApiResponseBuilder } from './utils/api-response';
 import { authRouter } from './modules/auth/auth.routes';
+import { memberRouter } from './modules/members/member.routes';
+import { customerRouter } from './modules/customers/customer.routes';
+import { catalogRouter } from './modules/catalog/catalog.routes';
 
 export function createApp(): Application {
   const app = express();
@@ -50,6 +53,9 @@ export function createApp(): Application {
 
   // 4. API Routes Mounting
   app.use(`${env.API_PREFIX}/auth`, authRouter);
+  app.use(`${env.API_PREFIX}/members`, memberRouter);
+  app.use(`${env.API_PREFIX}/customers`, customerRouter);
+  app.use(`${env.API_PREFIX}/catalog`, catalogRouter);
 
   const apiRouter = express.Router();
 
@@ -65,7 +71,7 @@ export function createApp(): Application {
     );
   });
 
-  // Example RBAC-protected endpoint to test permission gating
+  // RBAC-protected endpoint used in Phase 2 tests
   apiRouter.get(
     '/protected/billing-report',
     authenticateUser,
