@@ -1,11 +1,11 @@
-import { PrismaClient, TenantStatus, UserStatus, MemberRole, SubscriptionTier } from '@prisma/client';
+import { TenantStatus, UserStatus, MemberRole, SubscriptionTier } from '@prisma/client';
+import { basePrisma as prisma } from '../../database/prisma.service';
 import { CryptoUtil } from '../../utils/crypto';
 import { TokenService, JwtUserPayload } from '../../services/token/token.service';
 import { DEFAULT_ROLE_PERMISSIONS } from '../../constants/permissions';
-import { ConflictError, UnauthorizedError, NotFoundError } from '../../errors/app.error';
+import { ConflictError, UnauthorizedError } from '../../errors/app.error';
+import { EmailProducer } from '../../queues/producers/email.producer';
 import { RegisterInput, LoginInput } from './auth.validator';
-
-const prisma = new PrismaClient();
 
 export class AuthService {
   /**
@@ -37,13 +37,13 @@ export class AuthService {
       freePlan = await prisma.subscriptionPlan.create({
         data: {
           tier: SubscriptionTier.FREE,
-          name: 'Free Tier',
-          description: 'Default free starter plan',
+          name: 'Free Trial',
+          description: 'Essential business tooling for solo entrepreneurs',
           monthlyPriceCents: 0,
           annualPriceCents: 0,
-          maxEmployees: 5,
-          maxCustomers: 50,
-          maxProducts: 20
+          maxEmployees: 2,
+          maxCustomers: 25,
+          maxProducts: 10
         }
       });
     }
@@ -120,6 +120,17 @@ export class AuthService {
         expiresAt,
         ipAddress,
         userAgent
+      }
+    });
+
+    // Dispatch non-blocking welcome email
+    EmailProducer.dispatchWelcomeEmail(
+      result.user.email,
+      `${result.user.firstName} ${result.user.lastName}`,
+      result.tenant.name
+    ).catch((err) => {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn('[AuthService] Welcome email dispatch warning:', err.message);
       }
     });
 
@@ -324,6 +335,10 @@ export class AuthService {
 
     const membership = user.memberships[0];
     const tenant = membership.tenant;
+
+    if (tenant.status === TenantStatus.SUSPENDED || tenant.status === TenantStatus.CANCELLED) {
+      throw new UnauthorizedError('Tenant organization is currently inactive');
+    }
 
     let roleName = membership.roleType as string;
     let permissions: string[] = [];

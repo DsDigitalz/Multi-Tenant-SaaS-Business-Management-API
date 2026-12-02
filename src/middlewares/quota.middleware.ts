@@ -1,9 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma, basePrisma } from '../database/prisma.service';
 import { getTenantContext } from '../database/tenant-context';
 import { QuotaExceededError, NotFoundError } from '../errors/app.error';
-
-const prisma = new PrismaClient();
 
 export type QuotaResource = 'employees' | 'customers' | 'products';
 
@@ -21,7 +19,7 @@ export async function checkTenantQuota(
   tenantId: string,
   resource: QuotaResource
 ): Promise<QuotaCheckResult> {
-  const subscription = await prisma.tenantSubscription.findUnique({
+  const subscription = await basePrisma.tenantSubscription.findUnique({
     where: { tenantId },
     include: { plan: true }
   });

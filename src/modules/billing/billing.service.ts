@@ -1,9 +1,8 @@
-import { PrismaClient, SubscriptionTier, TenantStatus } from '@prisma/client';
+import { SubscriptionTier, TenantStatus } from '@prisma/client';
+import { prisma, basePrisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
 import { NotFoundError, BadRequestError } from '../../errors/app.error';
 import { UpgradePlanInput, CustomerPortalInput, StripeWebhookInput } from './billing.validator';
-
-const prisma = new PrismaClient();
 
 export class BillingService {
   /**
@@ -44,21 +43,24 @@ export class BillingService {
 
     const plan = subscription.plan;
 
+    const calcPercentage = (current: number, limit: number) =>
+      limit > 0 ? Math.min(100, Math.round((current / limit) * 100)) : 0;
+
     const usage = {
       employees: {
         current: employeeCount,
         limit: plan.maxEmployees,
-        percentage: Math.min(100, Math.round((employeeCount / plan.maxEmployees) * 100))
+        percentage: calcPercentage(employeeCount, plan.maxEmployees)
       },
       customers: {
         current: customerCount,
         limit: plan.maxCustomers,
-        percentage: Math.min(100, Math.round((customerCount / plan.maxCustomers) * 100))
+        percentage: calcPercentage(customerCount, plan.maxCustomers)
       },
       products: {
         current: productCount,
         limit: plan.maxProducts,
-        percentage: Math.min(100, Math.round((productCount / plan.maxProducts) * 100))
+        percentage: calcPercentage(productCount, plan.maxProducts)
       }
     };
 
@@ -198,7 +200,7 @@ export class BillingService {
           const customerId = dataObject.customer;
 
           if (tenantId) {
-            await prisma.tenantSubscription.updateMany({
+            await basePrisma.tenantSubscription.updateMany({
               where: { tenantId },
               data: {
                 stripeCustomerId: customerId,
@@ -213,14 +215,21 @@ export class BillingService {
           const stripeSubId = dataObject.id;
           const status = dataObject.status;
 
-          if (status === 'past_due') {
-            const sub = await prisma.tenantSubscription.findUnique({
+          if (status === 'past_due' || status === 'active' || status === 'trialing') {
+            const sub = await basePrisma.tenantSubscription.findUnique({
               where: { stripeSubscriptionId: stripeSubId }
             });
             if (sub) {
-              await prisma.tenant.update({
+              const targetStatus =
+                status === 'past_due'
+                  ? TenantStatus.PAST_DUE
+                  : status === 'trialing'
+                    ? TenantStatus.TRIAL
+                    : TenantStatus.ACTIVE;
+
+              await basePrisma.tenant.update({
                 where: { id: sub.tenantId },
-                data: { status: TenantStatus.PAST_DUE }
+                data: { status: targetStatus }
               });
             }
           }
@@ -229,16 +238,16 @@ export class BillingService {
 
         case 'customer.subscription.deleted': {
           const stripeSubId = dataObject.id;
-          const sub = await prisma.tenantSubscription.findUnique({
+          const sub = await basePrisma.tenantSubscription.findUnique({
             where: { stripeSubscriptionId: stripeSubId }
           });
           if (sub) {
             // Revert to FREE tier
-            const freePlan = await prisma.subscriptionPlan.findUnique({
+            const freePlan = await basePrisma.subscriptionPlan.findUnique({
               where: { tier: SubscriptionTier.FREE }
             });
             if (freePlan) {
-              await prisma.tenantSubscription.update({
+              await basePrisma.tenantSubscription.update({
                 where: { id: sub.id },
                 data: { planId: freePlan.id, cancelAtPeriodEnd: false }
               });
@@ -249,11 +258,11 @@ export class BillingService {
 
         case 'invoice.payment_failed': {
           const customerId = dataObject.customer;
-          const sub = await prisma.tenantSubscription.findUnique({
+          const sub = await basePrisma.tenantSubscription.findUnique({
             where: { stripeCustomerId: customerId }
           });
           if (sub) {
-            await prisma.tenant.update({
+            await basePrisma.tenant.update({
               where: { id: sub.tenantId },
               data: { status: TenantStatus.PAST_DUE }
             });

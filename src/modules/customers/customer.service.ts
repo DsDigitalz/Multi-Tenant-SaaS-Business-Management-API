@@ -1,10 +1,11 @@
-import { PrismaClient } from '@prisma/client';
+import { CustomerType } from '@prisma/client';
+import { prisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
-import { ConflictError, NotFoundError } from '../../errors/app.error';
+import { ConflictError, NotFoundError, BadRequestError } from '../../errors/app.error';
 import { CreateCustomerInput, UpdateCustomerInput } from './customer.validator';
 import { parsePagination } from '../../utils/pagination';
 
-const prisma = new PrismaClient();
+const ALLOWED_CUSTOMER_SORT_FIELDS = new Set(['createdAt', 'updatedAt', 'name', 'email', 'companyName', 'type']);
 
 export class CustomerService {
   public static async createCustomer(input: CreateCustomerInput) {
@@ -37,7 +38,13 @@ export class CustomerService {
     const { page, limit, skip } = parsePagination(query);
 
     const search = typeof query.search === 'string' ? query.search.trim() : undefined;
-    const type = query.type;
+    let type: CustomerType | undefined;
+    if (query.type !== undefined) {
+      if (!Object.values(CustomerType).includes(query.type as CustomerType)) {
+        throw new BadRequestError(`Invalid customer type filter '${query.type}'`);
+      }
+      type = query.type as CustomerType;
+    }
 
     const where: any = {
       tenantId,
@@ -53,7 +60,8 @@ export class CustomerService {
         : {})
     };
 
-    const sortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const requestedSortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const sortBy = ALLOWED_CUSTOMER_SORT_FIELDS.has(requestedSortBy) ? requestedSortBy : 'createdAt';
     const sortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc';
 
     const [customers, total] = await Promise.all([
@@ -102,7 +110,6 @@ export class CustomerService {
   public static async updateCustomer(customerId: string, input: UpdateCustomerInput) {
     const { tenantId } = getTenantContext();
 
-    // Verify customer exists and belongs to this tenant
     const customer = await prisma.customer.findFirst({
       where: { id: customerId, tenantId }
     });
@@ -111,7 +118,6 @@ export class CustomerService {
       throw new NotFoundError(`Customer with ID '${customerId}' not found`);
     }
 
-    // If changing email, check uniqueness
     if (input.email && input.email.toLowerCase() !== customer.email) {
       const emailConflict = await prisma.customer.findFirst({
         where: {

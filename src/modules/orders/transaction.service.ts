@@ -1,47 +1,59 @@
-import { PrismaClient, PaymentStatus } from '@prisma/client';
+import { PaymentStatus } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
+import { prisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
 import { NotFoundError, BadRequestError } from '../../errors/app.error';
 import { CreateTransactionInput } from './order.validator';
 import { parsePagination } from '../../utils/pagination';
+import { EmailProducer } from '../../queues/producers/email.producer';
 
-const prisma = new PrismaClient();
+function formatCurrencyCents(amountCents: number, currency = 'USD'): string {
+  try {
+    return (amountCents / 100).toLocaleString('en-US', {
+      style: 'currency',
+      currency
+    });
+  } catch {
+    return `$${(amountCents / 100).toFixed(2)}`;
+  }
+}
 
 export class TransactionService {
   /**
    * Records a payment transaction for an order.
    * Idempotency: each transaction gets a unique reference code (tenantId + UUID).
-   * When a transaction is SUCCEEDED, the order status is auto-advanced to PAID.
+   * When a transaction is SUCCEEDED, the order status is auto-advanced to PAID
+   * and an order confirmation receipt is queued asynchronously.
    */
   public static async createTransaction(input: CreateTransactionInput) {
     const { tenantId } = getTenantContext();
 
-    // Verify the order belongs to this tenant
     const order = await prisma.order.findFirst({
-      where: { id: input.orderId, tenantId }
+      where: { id: input.orderId, tenantId },
+      include: {
+        customer: { select: { name: true, email: true } },
+        _count: { select: { items: true } }
+      }
     });
 
     if (!order) {
       throw new NotFoundError(`Order '${input.orderId}' not found`);
     }
 
-    if (order.status === 'CANCELLED' || order.status === 'REFUNDED') {
-      throw new BadRequestError(
-        `Cannot record payment on a '${order.status}' order`
-      );
+    if (['PAID', 'PROCESSING', 'COMPLETED', 'CANCELLED', 'REFUNDED'].includes(order.status)) {
+      throw new BadRequestError(`Cannot record payment on a '${order.status}' order`);
     }
 
-    // Generate idempotent reference code scoped to tenant
     const shortTenantId = tenantId.replace(/-/g, '').substring(0, 8).toUpperCase();
     const referenceCode = `TXN-${shortTenantId}-${uuidv4().replace(/-/g, '').substring(0, 10).toUpperCase()}`;
 
     const transaction = await prisma.$transaction(async (tx) => {
-      const txRecord = await (tx as any).transaction.create({
+      const txRecord = await tx.transaction.create({
         data: {
           tenantId,
           orderId: input.orderId,
           referenceCode,
-          status: PaymentStatus.PENDING,
+          status: input.paidAt ? PaymentStatus.SUCCEEDED : PaymentStatus.PENDING,
           method: input.method,
           amountCents: input.amountCents,
           currency: input.currency,
@@ -50,31 +62,29 @@ export class TransactionService {
         }
       });
 
-      // If payment is immediately marked as paid, advance order status to PAID
-      if (input.paidAt) {
-        const currentOrder = await (tx as any).order.findFirst({
-          where: { id: input.orderId, tenantId }
+      if (input.paidAt && (order.status === 'PENDING_PAYMENT' || order.status === 'DRAFT')) {
+        await tx.order.update({
+          where: { id: input.orderId },
+          data: { status: 'PAID' }
         });
-
-        if (currentOrder?.status === 'PENDING_PAYMENT' || currentOrder?.status === 'DRAFT') {
-          await (tx as any).order.update({
-            where: { id: input.orderId },
-            data: {
-              status: 'PAID'
-            }
-          });
-        }
-
-        await (tx as any).transaction.update({
-          where: { id: txRecord.id },
-          data: { status: PaymentStatus.SUCCEEDED }
-        });
-
-        return { ...txRecord, status: PaymentStatus.SUCCEEDED };
       }
 
       return txRecord;
     });
+
+    if (transaction.status === PaymentStatus.SUCCEEDED && order.customer?.email) {
+      EmailProducer.dispatchOrderReceiptEmail(
+        order.customer.email,
+        order.orderNumber,
+        order.customer.name,
+        formatCurrencyCents(order.totalCents, input.currency),
+        order._count.items || 1
+      ).catch((err) => {
+        if (process.env.NODE_ENV !== 'test') {
+          console.warn('[TransactionService] Receipt email dispatch warning:', err.message);
+        }
+      });
+    }
 
     return transaction;
   }
@@ -86,8 +96,14 @@ export class TransactionService {
     const { tenantId } = getTenantContext();
     const { page, limit, skip } = parsePagination(query);
 
-    const orderId = query.orderId as string | undefined;
-    const status = query.status as PaymentStatus | undefined;
+    const orderId = typeof query.orderId === 'string' ? query.orderId : undefined;
+    let status: PaymentStatus | undefined;
+    if (query.status !== undefined) {
+      if (!Object.values(PaymentStatus).includes(query.status as PaymentStatus)) {
+        throw new BadRequestError(`Invalid payment status filter '${query.status}'`);
+      }
+      status = query.status as PaymentStatus;
+    }
 
     const where: any = {
       tenantId,
@@ -159,12 +175,12 @@ export class TransactionService {
       throw new NotFoundError(`Transaction '${transactionId}' not found`);
     }
 
-    if (transaction.status === PaymentStatus.SUCCEEDED) {
-      throw new BadRequestError('A succeeded transaction cannot be modified');
+    if (transaction.status === PaymentStatus.SUCCEEDED && newStatus !== PaymentStatus.REFUNDED) {
+      throw new BadRequestError('A succeeded transaction can only transition to REFUNDED');
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const txUpdated = await (tx as any).transaction.update({
+      const txUpdated = await tx.transaction.update({
         where: { id: transactionId },
         data: {
           status: newStatus,
@@ -173,13 +189,12 @@ export class TransactionService {
         }
       });
 
-      // Auto-advance order to PAID on success
       if (newStatus === PaymentStatus.SUCCEEDED) {
-        const order = await (tx as any).order.findFirst({
+        const order = await tx.order.findFirst({
           where: { id: transaction.orderId, tenantId }
         });
         if (order?.status === 'PENDING_PAYMENT' || order?.status === 'DRAFT') {
-          await (tx as any).order.update({
+          await tx.order.update({
             where: { id: transaction.orderId },
             data: { status: 'PAID' }
           });
@@ -188,6 +203,29 @@ export class TransactionService {
 
       return txUpdated;
     });
+
+    if (newStatus === PaymentStatus.SUCCEEDED) {
+      const order = await prisma.order.findFirst({
+        where: { id: transaction.orderId, tenantId },
+        include: {
+          customer: { select: { name: true, email: true } },
+          _count: { select: { items: true } }
+        }
+      });
+      if (order?.customer?.email) {
+        EmailProducer.dispatchOrderReceiptEmail(
+          order.customer.email,
+          order.orderNumber,
+          order.customer.name,
+          formatCurrencyCents(order.totalCents, transaction.currency),
+          order._count.items || 1
+        ).catch((err) => {
+          if (process.env.NODE_ENV !== 'test') {
+            console.warn('[TransactionService] Receipt email dispatch warning:', err.message);
+          }
+        });
+      }
+    }
 
     return updated;
   }

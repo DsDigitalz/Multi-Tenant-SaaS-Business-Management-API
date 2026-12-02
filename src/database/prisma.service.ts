@@ -1,5 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { getTenantContext, getOptionalTenantContext } from './tenant-context';
+import { getOptionalTenantContext } from './tenant-context';
 import { TenantViolationError } from '../errors/app.error';
 
 /**
@@ -21,10 +21,19 @@ export const TENANT_SCOPED_MODELS = [
 
 export type TenantScopedModel = (typeof TENANT_SCOPED_MODELS)[number];
 
-const basePrisma = new PrismaClient({
+/**
+ * Shared singleton PrismaClient for system-level / cross-tenant operations
+ * (auth login/register, webhooks, background workers, shutdown).
+ */
+export const basePrisma = new PrismaClient({
   log: process.env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error']
 });
 
+/**
+ * Tenant-isolated Prisma client extension.
+ * Automatically injects tenantId into queries and mutations on TENANT_SCOPED_MODELS
+ * and rejects operations executed outside an active tenant context.
+ */
 export const prisma = basePrisma.$extends({
   name: 'tenant-scoping-extension',
   query: {
@@ -48,6 +57,8 @@ export const prisma = basePrisma.$extends({
         // Auto-inject tenantId into query filter criteria
         if (
           [
+            'findUnique',
+            'findUniqueOrThrow',
             'findFirst',
             'findFirstOrThrow',
             'findMany',
@@ -102,5 +113,12 @@ export const prisma = basePrisma.$extends({
     }
   }
 });
+
+/**
+ * Gracefully closes the shared Prisma connection pool.
+ */
+export async function disconnectPrisma(): Promise<void> {
+  await basePrisma.$disconnect();
+}
 
 export default prisma;

@@ -1,28 +1,40 @@
-import { PrismaClient, OrderStatus, ItemType } from '@prisma/client';
+import { OrderStatus, ItemType } from '@prisma/client';
+import { prisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
 import { NotFoundError, BadRequestError } from '../../errors/app.error';
 import { CreateOrderInput, UpdateOrderStatusInput } from './order.validator';
-import { isValidTransition } from './order-state-machine';
+import { isValidTransition, VALID_ORDER_TRANSITIONS } from './order-state-machine';
 import { parsePagination } from '../../utils/pagination';
 
-const prisma = new PrismaClient();
+const ALLOWED_ORDER_SORT_FIELDS = new Set([
+  'createdAt',
+  'updatedAt',
+  'orderNumber',
+  'totalCents',
+  'status',
+  'dueDate'
+]);
 
 // ---------------------------------------------------------------------------
 // Order number generator: ORD-YYYY-NNNN (sequential per tenant per year)
 // ---------------------------------------------------------------------------
-async function generateOrderNumber(tenantId: string, tx: Omit<PrismaClient, '$connect' | '$disconnect' | '$on' | '$transaction' | '$use' | '$extends'>): Promise<string> {
+async function generateOrderNumber(tenantId: string, tx: any): Promise<string> {
   const year = new Date().getFullYear();
   const prefix = `ORD-${year}-`;
 
-  // Count existing orders this year for this tenant to determine next sequence
-  const count = await (tx as any).order.count({
+  const lastOrder = await tx.order.findFirst({
     where: {
       tenantId,
       orderNumber: { startsWith: prefix }
-    }
+    },
+    orderBy: { orderNumber: 'desc' },
+    select: { orderNumber: true }
   });
 
-  const sequence = String(count + 1).padStart(4, '0');
+  const lastSeq = lastOrder
+    ? parseInt(lastOrder.orderNumber.slice(prefix.length), 10) || 0
+    : 0;
+  const sequence = String(lastSeq + 1).padStart(4, '0');
   return `${prefix}${sequence}`;
 }
 
@@ -41,7 +53,7 @@ export class OrderService {
 
     return prisma.$transaction(async (tx) => {
       // 1. Verify customer exists and belongs to this tenant
-      const customer = await (tx as any).customer.findFirst({
+      const customer = await tx.customer.findFirst({
         where: { id: input.customerId, tenantId }
       });
       if (!customer) {
@@ -50,7 +62,7 @@ export class OrderService {
 
       // 2. Resolve the member who is creating the order
       const member = userId
-        ? await (tx as any).tenantMember.findFirst({ where: { tenantId, userId } })
+        ? await tx.tenantMember.findFirst({ where: { tenantId, userId } })
         : null;
 
       // 3. Process each line item
@@ -69,8 +81,7 @@ export class OrderService {
         let resolvedPrice = lineInput.unitPriceCents;
 
         if (lineInput.itemId) {
-          // Fetch catalog item and verify it belongs to this tenant
-          const catalogItem = await (tx as any).catalogItem.findFirst({
+          const catalogItem = await tx.catalogItem.findFirst({
             where: { id: lineInput.itemId, tenantId, isActive: true }
           });
 
@@ -80,13 +91,11 @@ export class OrderService {
             );
           }
 
-          // Snapshot the item name and price at time of order
           resolvedName = catalogItem.name;
           resolvedPrice = catalogItem.unitPriceCents;
 
-          // Decrement stock only for physical products (atomic guard against negatives)
           if (catalogItem.type === ItemType.PHYSICAL_PRODUCT) {
-            const updated = await (tx as any).catalogItem.updateMany({
+            const updated = await tx.catalogItem.updateMany({
               where: {
                 id: lineInput.itemId,
                 tenantId,
@@ -98,7 +107,7 @@ export class OrderService {
             if (updated.count === 0) {
               throw new BadRequestError(
                 `Insufficient stock for "${catalogItem.name}". ` +
-                `Available: ${catalogItem.stockQuantity}, requested: ${lineInput.quantity}`
+                  `Available: ${catalogItem.stockQuantity}, requested: ${lineInput.quantity}`
               );
             }
           }
@@ -125,7 +134,7 @@ export class OrderService {
       const orderNumber = await generateOrderNumber(tenantId, tx);
 
       // 6. Create order and line items
-      const order = await (tx as any).order.create({
+      const order = await tx.order.create({
         data: {
           tenantId,
           orderNumber,
@@ -161,8 +170,15 @@ export class OrderService {
     const { tenantId } = getTenantContext();
     const { page, limit, skip } = parsePagination(query);
 
-    const status = query.status as OrderStatus | undefined;
-    const customerId = query.customerId as string | undefined;
+    let status: OrderStatus | undefined;
+    if (query.status !== undefined) {
+      if (!Object.values(OrderStatus).includes(query.status as OrderStatus)) {
+        throw new BadRequestError(`Invalid order status filter '${query.status}'`);
+      }
+      status = query.status as OrderStatus;
+    }
+
+    const customerId = typeof query.customerId === 'string' ? query.customerId : undefined;
     const search = typeof query.search === 'string' ? query.search.trim() : undefined;
 
     const where: any = {
@@ -172,7 +188,8 @@ export class OrderService {
       ...(search ? { orderNumber: { contains: search, mode: 'insensitive' } } : {})
     };
 
-    const sortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const requestedSortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const sortBy = ALLOWED_ORDER_SORT_FIELDS.has(requestedSortBy) ? requestedSortBy : 'createdAt';
     const sortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc';
 
     const [orders, total] = await Promise.all([
@@ -221,8 +238,13 @@ export class OrderService {
 
   /**
    * Transitions an order through the state machine with validation.
+   * Delegates cancellation to cancelOrder so reserved inventory is always restored.
    */
   public static async updateOrderStatus(orderId: string, input: UpdateOrderStatusInput) {
+    if (input.status === OrderStatus.CANCELLED) {
+      return OrderService.cancelOrder(orderId);
+    }
+
     const { tenantId } = getTenantContext();
 
     const order = await prisma.order.findFirst({
@@ -236,7 +258,7 @@ export class OrderService {
     if (!isValidTransition(order.status, input.status)) {
       throw new BadRequestError(
         `Invalid order state transition: '${order.status}' → '${input.status}'. ` +
-        `Allowed next states: [${(require('./order-state-machine').VALID_ORDER_TRANSITIONS[order.status] ?? []).join(', ')}]`
+          `Allowed next states: [${(VALID_ORDER_TRANSITIONS[order.status] ?? []).join(', ')}]`
       );
     }
 
@@ -264,7 +286,7 @@ export class OrderService {
     const { tenantId } = getTenantContext();
 
     return prisma.$transaction(async (tx) => {
-      const order = await (tx as any).order.findFirst({
+      const order = await tx.order.findFirst({
         where: { id: orderId, tenantId },
         include: { items: true }
       });
@@ -274,19 +296,17 @@ export class OrderService {
       }
 
       if (!isValidTransition(order.status, 'CANCELLED')) {
-        throw new BadRequestError(
-          `Order in status '${order.status}' cannot be cancelled`
-        );
+        throw new BadRequestError(`Order in status '${order.status}' cannot be cancelled`);
       }
 
-      // Restore stock for catalog-linked items
+      // Restore stock for catalog-linked physical products
       for (const item of order.items) {
         if (item.itemId) {
-          const catalogItem = await (tx as any).catalogItem.findFirst({
+          const catalogItem = await tx.catalogItem.findFirst({
             where: { id: item.itemId, tenantId }
           });
           if (catalogItem && catalogItem.type === ItemType.PHYSICAL_PRODUCT) {
-            await (tx as any).catalogItem.update({
+            await tx.catalogItem.update({
               where: { id: item.itemId },
               data: { stockQuantity: { increment: item.quantity } }
             });
@@ -294,7 +314,7 @@ export class OrderService {
         }
       }
 
-      const cancelled = await (tx as any).order.update({
+      const cancelled = await tx.order.update({
         where: { id: orderId },
         data: { status: OrderStatus.CANCELLED }
       });

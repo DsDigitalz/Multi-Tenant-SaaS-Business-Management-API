@@ -1,6 +1,9 @@
 version: '3.8'
 
 services:
+  # ----------------------------------------------------------------------------
+  # PostgreSQL 16 Database
+  # ----------------------------------------------------------------------------
   postgres:
     image: postgres:16-alpine
     container_name: nexus-postgres
@@ -18,7 +21,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - nexus-network
 
+  # ----------------------------------------------------------------------------
+  # Redis 7 Cache & BullMQ Message Broker
+  # ----------------------------------------------------------------------------
   redis:
     image: redis:7-alpine
     container_name: nexus-redis
@@ -32,7 +40,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    networks:
+      - nexus-network
 
+  # ----------------------------------------------------------------------------
+  # Mailpit Mock SMTP Server & Web Inspector
+  # ----------------------------------------------------------------------------
   mailpit:
     image: axllent/mailpit:latest
     container_name: nexus-mailpit
@@ -40,7 +53,75 @@ services:
     ports:
       - '1025:1025' # SMTP port
       - '8025:8025' # Web UI port
+    networks:
+      - nexus-network
+
+  # ----------------------------------------------------------------------------
+  # Nexus Multi-Tenant REST API Service
+  # ----------------------------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nexus-api
+    restart: unless-stopped
+    ports:
+      - '4000:4000'
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      API_PREFIX: /api/v1
+      BASE_DOMAIN: localhost
+      DEFAULT_TENANT_ID: 00000000-0000-0000-0000-000000000000
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/nexus_db?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      JWT_ACCESS_SECRET: nexus_production_access_jwt_secret_change_me_2026
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_SECRET: nexus_production_refresh_jwt_secret_change_me_2026
+      JWT_REFRESH_EXPIRES_IN: 7d
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: no-reply@nexusapi.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nexus-network
+
+  # ----------------------------------------------------------------------------
+  # Nexus Async Background Worker Service (BullMQ)
+  # ----------------------------------------------------------------------------
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: nexus-worker
+    restart: unless-stopped
+    command: ['node', 'dist/worker.js']
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://postgres:postgres@postgres:5432/nexus_db?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      SMTP_HOST: mailpit
+      SMTP_PORT: 1025
+      SMTP_FROM: no-reply@nexusapi.com
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nexus-network
 
 volumes:
   nexus_pg_data:
   nexus_redis_data:
+
+networks:
+  nexus-network:
+    driver: bridge

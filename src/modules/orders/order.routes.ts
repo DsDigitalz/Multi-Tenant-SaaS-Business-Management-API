@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { OrderController } from './order.controller';
-import { validateRequest } from '../../middlewares/validate.middleware';
+import { validateRequest, uuidParamSchema } from '../../middlewares/validate.middleware';
 import { authenticateUser } from '../../middlewares/auth.middleware';
 import { requirePermissions } from '../../middlewares/rbac.middleware';
 import { Permissions } from '../../constants/permissions';
@@ -35,6 +35,7 @@ router.get(
 router.get(
   '/transactions/:id',
   requirePermissions(Permissions.ORDERS_READ),
+  validateRequest({ params: uuidParamSchema }),
   OrderController.getTransactionById
 );
 
@@ -42,6 +43,7 @@ router.patch(
   '/transactions/:id/status',
   requirePermissions(Permissions.ORDERS_UPDATE),
   validateRequest({
+    params: uuidParamSchema,
     body: z.object({
       status: z.nativeEnum(PaymentStatus),
       externalTxId: z.string().optional()
@@ -69,19 +71,21 @@ router.get(
 router.get(
   '/:id',
   requirePermissions(Permissions.ORDERS_READ),
+  validateRequest({ params: uuidParamSchema }),
   OrderController.getById
 );
 
 router.patch(
   '/:id/status',
   requirePermissions(Permissions.ORDERS_UPDATE),
-  validateRequest({ body: updateOrderStatusSchema }),
+  validateRequest({ params: uuidParamSchema, body: updateOrderStatusSchema }),
   OrderController.updateStatus
 );
 
 router.post(
   '/:id/cancel',
   requirePermissions(Permissions.ORDERS_CANCEL),
+  validateRequest({ params: uuidParamSchema }),
   OrderController.cancel
 );
 

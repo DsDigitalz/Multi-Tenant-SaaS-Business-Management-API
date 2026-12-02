@@ -1,17 +1,15 @@
 import { Worker, Job } from 'bullmq';
-import { PrismaClient } from '@prisma/client';
+import { basePrisma } from '../../database/prisma.service';
 import { QueueNames } from '../queue.registry';
 import { redisConnectionConfig } from '../../config/redis.config';
 import { AuditJobData } from '../producers/audit.producer';
-
-const prisma = new PrismaClient();
 
 export function createAuditWorker(): Worker<AuditJobData> {
   const worker = new Worker<AuditJobData>(
     QueueNames.AUDIT,
     async (job: Job<AuditJobData>) => {
       const data = job.data;
-      const record = await prisma.auditLog.create({
+      const record = await basePrisma.auditLog.create({
         data: {
           tenantId: data.tenantId,
           userId: data.userId ?? null,

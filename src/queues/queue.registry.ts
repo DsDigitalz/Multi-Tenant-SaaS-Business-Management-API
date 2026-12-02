@@ -32,13 +32,25 @@ let emailQueueInstance: Queue | null = null;
 let auditQueueInstance: Queue | null = null;
 let orderTimeoutQueueInstance: Queue | null = null;
 
+function formatQueueError(err: unknown): string {
+  if (err && typeof err === 'object') {
+    const anyErr = err as any;
+    if (anyErr.message) return anyErr.message;
+    if (anyErr.code) return anyErr.code;
+    if (Array.isArray(anyErr.errors) && anyErr.errors.length > 0) {
+      return anyErr.errors.map((e: any) => e?.message || e?.code || String(e)).join(', ');
+    }
+  }
+  return String(err || 'Redis connection unavailable');
+}
+
 export function getEmailQueue(): Queue {
   if (!emailQueueInstance) {
     emailQueueInstance = new Queue(QueueNames.EMAIL, defaultQueueOptions);
     emailQueueInstance.on('error', (err) => {
       // Graceful error logging to avoid unhandled rejections if Redis is offline
       if (process.env.NODE_ENV !== 'test') {
-        console.warn(`[BullMQ:EmailQueue] Warning:`, err.message);
+        console.warn(`[BullMQ:EmailQueue] Warning: ${formatQueueError(err)}`);
       }
     });
   }
@@ -50,7 +62,7 @@ export function getAuditQueue(): Queue {
     auditQueueInstance = new Queue(QueueNames.AUDIT, defaultQueueOptions);
     auditQueueInstance.on('error', (err) => {
       if (process.env.NODE_ENV !== 'test') {
-        console.warn(`[BullMQ:AuditQueue] Warning:`, err.message);
+        console.warn(`[BullMQ:AuditQueue] Warning: ${formatQueueError(err)}`);
       }
     });
   }
@@ -62,7 +74,7 @@ export function getOrderTimeoutQueue(): Queue {
     orderTimeoutQueueInstance = new Queue(QueueNames.ORDER_TIMEOUT, defaultQueueOptions);
     orderTimeoutQueueInstance.on('error', (err) => {
       if (process.env.NODE_ENV !== 'test') {
-        console.warn(`[BullMQ:OrderTimeoutQueue] Warning:`, err.message);
+        console.warn(`[BullMQ:OrderTimeoutQueue] Warning: ${formatQueueError(err)}`);
       }
     });
   }

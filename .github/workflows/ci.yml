@@ -1,0 +1,136 @@
+name: Nexus CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ============================================================================
+  # Job 1: Static Analysis, Prisma Validation & Type Checking
+  # ============================================================================
+  lint-and-typecheck:
+    name: Code Quality & Type Check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Validate Prisma Schema
+        run: npx prisma validate
+
+      - name: Verify TypeScript Compilation (noEmit)
+        run: npx tsc --noEmit
+
+  # ============================================================================
+  # Job 2: Multi-Tenant Integration Tests with Postgres & Redis Services
+  # ============================================================================
+  test:
+    name: Automated Integration & Tenant Isolation Tests
+    runs-on: ubuntu-latest
+    needs: [lint-and-typecheck]
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: nexus_test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      NODE_ENV: test
+      PORT: 4000
+      API_PREFIX: /api/v1
+      BASE_DOMAIN: localhost
+      DEFAULT_TENANT_ID: 00000000-0000-0000-0000-000000000000
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/nexus_test_db?schema=public
+      REDIS_HOST: localhost
+      REDIS_PORT: 6379
+      JWT_ACCESS_SECRET: test_ci_jwt_access_secret_key_nexus_2026
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_SECRET: test_ci_jwt_refresh_secret_key_nexus_2026
+      JWT_REFRESH_EXPIRES_IN: 7d
+      SMTP_HOST: localhost
+      SMTP_PORT: 1025
+      SMTP_FROM: no-reply@nexusapi.com
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Generate Prisma ORM Client
+        run: npx prisma generate
+
+      - name: Push Schema to Test PostgreSQL Database
+        run: npx prisma db push --skip-generate
+
+      - name: Run Test Suite
+        run: npm test
+
+  # ============================================================================
+  # Job 3: Multi-Stage Container Image Build Verification
+  # ============================================================================
+  docker-build:
+    name: Docker Production Container Build
+    runs-on: ubuntu-latest
+    needs: [test]
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Production Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: nexus-api:${{ github.sha }},nexus-api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

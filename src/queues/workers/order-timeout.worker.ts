@@ -1,6 +1,5 @@
-import { PrismaClient, OrderStatus, ItemType } from '@prisma/client';
-
-const prisma = new PrismaClient();
+import { OrderStatus, ItemType } from '@prisma/client';
+import { basePrisma } from '../../database/prisma.service';
 
 export interface CleanupResult {
   ordersCancelled: number;
@@ -10,13 +9,12 @@ export interface CleanupResult {
 export class OrderTimeoutProcessor {
   /**
    * Scans for orders in 'PENDING_PAYMENT' or 'DRAFT' status created more than timeoutMinutes ago.
-   * Cancels them and releases reserved inventory back to catalog.
+   * Atomically transitions each expired order to CANCELLED and releases reserved inventory back to catalog.
    */
   public static async cancelExpiredOrders(timeoutMinutes = 30): Promise<CleanupResult> {
     const cutoffDate = new Date(Date.now() - timeoutMinutes * 60 * 1000);
 
-    // Find expired pending orders
-    const expiredOrders = await prisma.order.findMany({
+    const expiredOrders = await basePrisma.order.findMany({
       where: {
         status: { in: [OrderStatus.DRAFT, OrderStatus.PENDING_PAYMENT] },
         createdAt: { lt: cutoffDate }
@@ -30,8 +28,26 @@ export class OrderTimeoutProcessor {
     let itemsRestocked = 0;
 
     for (const order of expiredOrders) {
-      await prisma.$transaction(async (tx) => {
-        // 1. Restock physical products
+      await basePrisma.$transaction(async (tx) => {
+        // Atomic conditional status transition prevents concurrent worker double-restocking
+        const updated = await tx.order.updateMany({
+          where: {
+            id: order.id,
+            status: { in: [OrderStatus.DRAFT, OrderStatus.PENDING_PAYMENT] }
+          },
+          data: {
+            status: OrderStatus.CANCELLED,
+            notes:
+              (order.notes ? order.notes + '\n' : '') +
+              `[System]: Automatically cancelled due to payment timeout (${timeoutMinutes}m expired).`
+          }
+        });
+
+        if (updated.count === 0) {
+          return;
+        }
+
+        // Restock physical products only after transition succeeds
         for (const lineItem of order.items) {
           if (lineItem.itemId) {
             const item = await tx.catalogItem.findUnique({
@@ -46,15 +62,6 @@ export class OrderTimeoutProcessor {
             }
           }
         }
-
-        // 2. Mark order as CANCELLED
-        await tx.order.update({
-          where: { id: order.id },
-          data: {
-            status: OrderStatus.CANCELLED,
-            notes: (order.notes ? order.notes + '\n' : '') + '[System]: Automatically cancelled due to payment timeout (30m expired).'
-          }
-        });
 
         ordersCancelled++;
       });

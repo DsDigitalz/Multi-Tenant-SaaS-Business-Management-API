@@ -1,6 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
-import { ZodSchema, ZodError } from 'zod';
+import { z, ZodSchema, ZodError } from 'zod';
 import { BadRequestError } from '../errors/app.error';
+
+export const uuidParamSchema = z.object({
+  id: z.string().uuid('Invalid UUID parameter format')
+});
 
 interface ValidationTarget {
   body?: ZodSchema;

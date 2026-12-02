@@ -1,7 +1,6 @@
-import { AuditAction, PrismaClient } from '@prisma/client';
+import { AuditAction } from '@prisma/client';
+import { basePrisma } from '../../database/prisma.service';
 import { getAuditQueue } from '../queue.registry';
-
-const prisma = new PrismaClient();
 
 export interface AuditJobData {
   tenantId: string;
@@ -32,7 +31,7 @@ export class AuditProducer {
         console.warn('[AuditProducer] Redis queue unavailable, writing directly:', err.message);
       }
       try {
-        const record = await prisma.auditLog.create({
+        const record = await basePrisma.auditLog.create({
           data: {
             tenantId: data.tenantId,
             userId: data.userId ?? null,

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Request, Response, NextFunction } from 'express';
 import { TokenService, JwtUserPayload } from '../services/token/token.service';
 import { tenantContextStorage, TenantContextPayload } from '../database/tenant-context';

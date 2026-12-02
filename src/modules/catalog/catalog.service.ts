@@ -1,4 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import { ItemType } from '@prisma/client';
+import { prisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
 import { ConflictError, NotFoundError, BadRequestError } from '../../errors/app.error';
 import {
@@ -9,7 +10,15 @@ import {
 } from './catalog.validator';
 import { parsePagination } from '../../utils/pagination';
 
-const prisma = new PrismaClient();
+const ALLOWED_CATALOG_SORT_FIELDS = new Set([
+  'createdAt',
+  'updatedAt',
+  'name',
+  'sku',
+  'unitPriceCents',
+  'stockQuantity',
+  'type'
+]);
 
 export class CatalogService {
   // --------------------------------------------------------------------------
@@ -59,7 +68,6 @@ export class CatalogService {
   public static async createItem(input: CreateCatalogItemInput) {
     const { tenantId } = getTenantContext();
 
-    // Verify SKU uniqueness for this tenant
     const existingSku = await prisma.catalogItem.findFirst({
       where: { tenantId, sku: input.sku.toUpperCase() }
     });
@@ -68,7 +76,6 @@ export class CatalogService {
       throw new ConflictError(`Item with SKU '${input.sku}' already exists in your catalog`);
     }
 
-    // If categoryId specified, verify it belongs to this tenant
     if (input.categoryId) {
       const category = await prisma.category.findFirst({
         where: { id: input.categoryId, tenantId }
@@ -99,8 +106,14 @@ export class CatalogService {
     const { page, limit, skip } = parsePagination(query);
 
     const search = typeof query.search === 'string' ? query.search.trim() : undefined;
-    const categoryId = query.categoryId;
-    const type = query.type;
+    const categoryId = typeof query.categoryId === 'string' ? query.categoryId : undefined;
+    let type: ItemType | undefined;
+    if (query.type !== undefined) {
+      if (!Object.values(ItemType).includes(query.type as ItemType)) {
+        throw new BadRequestError(`Invalid item type filter '${query.type}'`);
+      }
+      type = query.type as ItemType;
+    }
     const isActive = query.isActive !== undefined ? query.isActive === 'true' : undefined;
 
     const where: any = {
@@ -119,7 +132,8 @@ export class CatalogService {
         : {})
     };
 
-    const sortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const requestedSortBy = typeof query.sortBy === 'string' ? query.sortBy : 'createdAt';
+    const sortBy = ALLOWED_CATALOG_SORT_FIELDS.has(requestedSortBy) ? requestedSortBy : 'createdAt';
     const sortOrder = query.sortOrder === 'asc' ? 'asc' : 'desc';
 
     const [items, total] = await Promise.all([
@@ -168,7 +182,6 @@ export class CatalogService {
       throw new NotFoundError(`Catalog item with ID '${itemId}' not found`);
     }
 
-    // If updating SKU, check uniqueness
     if (input.sku && input.sku.toUpperCase() !== item.sku) {
       const skuConflict = await prisma.catalogItem.findFirst({
         where: {
@@ -179,6 +192,15 @@ export class CatalogService {
       });
       if (skuConflict) {
         throw new ConflictError(`Item with SKU '${input.sku}' already exists in your catalog`);
+      }
+    }
+
+    if (input.categoryId) {
+      const category = await prisma.category.findFirst({
+        where: { id: input.categoryId, tenantId }
+      });
+      if (!category) {
+        throw new NotFoundError('Category not found in your organization');
       }
     }
 
@@ -216,7 +238,6 @@ export class CatalogService {
 
     if (input.adjustment < 0) {
       const requiredStock = Math.abs(input.adjustment);
-      // Atomic conditional update to guard against race condition
       const updatedCount = await prisma.catalogItem.updateMany({
         where: {
           id: itemId,
@@ -242,8 +263,8 @@ export class CatalogService {
       });
     }
 
-    const refreshed = await prisma.catalogItem.findUniqueOrThrow({
-      where: { id: itemId }
+    const refreshed = await prisma.catalogItem.findFirstOrThrow({
+      where: { id: itemId, tenantId }
     });
 
     return {

@@ -1,12 +1,13 @@
-import { PrismaClient, MemberRole, UserStatus } from '@prisma/client';
+import { MemberRole, UserStatus } from '@prisma/client';
 import { v4 as uuidv4 } from 'uuid';
+import { prisma, basePrisma } from '../../database/prisma.service';
 import { getTenantContext } from '../../database/tenant-context';
 import { CryptoUtil } from '../../utils/crypto';
 import { ConflictError, NotFoundError, ForbiddenError, BadRequestError } from '../../errors/app.error';
 import { InviteMemberInput, AcceptInviteInput, UpdateMemberInput } from './member.validator';
 import { parsePagination } from '../../utils/pagination';
-
-const prisma = new PrismaClient();
+import { EmailProducer } from '../../queues/producers/email.producer';
+import { env } from '../../config/env.config';
 
 export class MemberService {
   /**
@@ -17,7 +18,13 @@ export class MemberService {
     const { page, limit, skip } = parsePagination(query);
 
     const search = typeof query.search === 'string' ? query.search.trim() : undefined;
-    const role = typeof query.role === 'string' ? (query.role as MemberRole) : undefined;
+    let role: MemberRole | undefined;
+    if (query.role !== undefined) {
+      if (!Object.values(MemberRole).includes(query.role as MemberRole)) {
+        throw new BadRequestError(`Invalid role filter '${query.role}'`);
+      }
+      role = query.role as MemberRole;
+    }
 
     const where: any = {
       tenantId,
@@ -67,7 +74,22 @@ export class MemberService {
    * Invites a new team member by creating a time-limited invitation token.
    */
   public static async inviteMember(input: InviteMemberInput) {
-    const { tenantId } = getTenantContext();
+    const { tenantId, role: actorRole } = getTenantContext();
+
+    // Prevent privilege escalation via invitation
+    if (input.roleType === MemberRole.OWNER && actorRole !== 'OWNER') {
+      throw new ForbiddenError('Only the organization Owner can invite another Owner');
+    }
+
+    // Validate custom role belongs to this tenant if provided
+    if (input.customRoleId) {
+      const customRole = await prisma.role.findFirst({
+        where: { id: input.customRoleId, tenantId }
+      });
+      if (!customRole) {
+        throw new NotFoundError('Custom role not found in your organization');
+      }
+    }
 
     // Prevent inviting already existing member
     const existingMember = await prisma.tenantMember.findFirst({
@@ -106,20 +128,39 @@ export class MemberService {
       }
     });
 
+    const invitationLink = `https://${env.BASE_DOMAIN}/invite/accept?token=${token}`;
+
+    // Resolve organization name for email notification and dispatch asynchronously
+    const tenant = await basePrisma.tenant.findUnique({
+      where: { id: tenantId },
+      select: { name: true }
+    });
+
+    EmailProducer.dispatchInvitationEmail(
+      invitation.email,
+      tenant?.name || 'your organization',
+      invitationLink,
+      invitation.roleType
+    ).catch((err) => {
+      if (process.env.NODE_ENV !== 'test') {
+        console.warn('[MemberService] Invitation email dispatch warning:', err.message);
+      }
+    });
+
     return {
       invitationId: invitation.id,
       email: invitation.email,
       roleType: invitation.roleType,
       expiresAt: invitation.expiresAt,
-      invitationLink: `https://nexusapi.local/invite/accept?token=${token}`
+      invitationLink
     };
   }
 
   /**
-   * Accepts invitation and joins organization.
+   * Accepts invitation and joins organization atomically.
    */
   public static async acceptInvitation(input: AcceptInviteInput) {
-    const invitation = await prisma.tenantInvitation.findUnique({
+    const invitation = await basePrisma.tenantInvitation.findUnique({
       where: { token: input.token },
       include: { tenant: true }
     });
@@ -136,54 +177,70 @@ export class MemberService {
       throw new BadRequestError('This invitation has expired');
     }
 
-    // Find or create user
-    let user = await prisma.user.findUnique({
-      where: { email: invitation.email.toLowerCase() }
-    });
+    return basePrisma.$transaction(async (tx) => {
+      // Find or create user
+      let user = await tx.user.findUnique({
+        where: { email: invitation.email.toLowerCase() }
+      });
 
-    if (!user) {
-      const passwordHash = await CryptoUtil.hashPassword(input.password);
-      user = await prisma.user.create({
-        data: {
-          email: invitation.email.toLowerCase(),
-          passwordHash,
-          firstName: input.firstName,
-          lastName: input.lastName,
-          status: UserStatus.ACTIVE,
-          emailVerified: true
+      if (!user) {
+        const passwordHash = await CryptoUtil.hashPassword(input.password);
+        user = await tx.user.create({
+          data: {
+            email: invitation.email.toLowerCase(),
+            passwordHash,
+            firstName: input.firstName,
+            lastName: input.lastName,
+            status: UserStatus.ACTIVE,
+            emailVerified: true
+          }
+        });
+      }
+
+      // Guard against duplicate membership
+      const existingMembership = await tx.tenantMember.findUnique({
+        where: {
+          tenantId_userId: {
+            tenantId: invitation.tenantId,
+            userId: user.id
+          }
         }
       });
-    }
 
-    // Add to organization
-    const member = await prisma.tenantMember.create({
-      data: {
-        tenantId: invitation.tenantId,
-        userId: user.id,
-        roleType: invitation.roleType
+      if (existingMembership) {
+        throw new ConflictError('User is already a member of this organization');
       }
-    });
 
-    // Mark invitation accepted
-    await prisma.tenantInvitation.update({
-      where: { id: invitation.id },
-      data: { acceptedAt: new Date() }
-    });
+      // Add to organization
+      const member = await tx.tenantMember.create({
+        data: {
+          tenantId: invitation.tenantId,
+          userId: user.id,
+          roleType: invitation.roleType
+        }
+      });
 
-    return {
-      memberId: member.id,
-      tenantId: invitation.tenantId,
-      organizationName: invitation.tenant.name,
-      userId: user.id,
-      role: member.roleType
-    };
+      // Mark invitation accepted
+      await tx.tenantInvitation.update({
+        where: { id: invitation.id },
+        data: { acceptedAt: new Date() }
+      });
+
+      return {
+        memberId: member.id,
+        tenantId: invitation.tenantId,
+        organizationName: invitation.tenant.name,
+        userId: user.id,
+        role: member.roleType
+      };
+    });
   }
 
   /**
-   * Updates a member's role or title. Protects OWNER from demotion.
+   * Updates a member's role or title. Protects OWNER from demotion and stops privilege escalation.
    */
   public static async updateMember(memberId: string, input: UpdateMemberInput) {
-    const { tenantId, userId: actorUserId } = getTenantContext();
+    const { tenantId, role: actorRole } = getTenantContext();
 
     const member = await prisma.tenantMember.findFirst({
       where: { id: memberId, tenantId }
@@ -195,6 +252,19 @@ export class MemberService {
 
     if (member.roleType === MemberRole.OWNER && input.roleType && input.roleType !== MemberRole.OWNER) {
       throw new ForbiddenError('The organization Owner cannot be demoted');
+    }
+
+    if (input.roleType === MemberRole.OWNER && actorRole !== 'OWNER') {
+      throw new ForbiddenError('Only the organization Owner can assign the Owner role');
+    }
+
+    if (input.customRoleId) {
+      const customRole = await prisma.role.findFirst({
+        where: { id: input.customRoleId, tenantId }
+      });
+      if (!customRole) {
+        throw new NotFoundError('Custom role not found in your organization');
+      }
     }
 
     const updated = await prisma.tenantMember.update({

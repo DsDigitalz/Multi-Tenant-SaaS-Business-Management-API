@@ -11,19 +11,28 @@ export const createCategorySchema = z.object({
   description: z.string().optional()
 });
 
-export const createCatalogItemSchema = z.object({
+const catalogItemBaseFields = {
   name: z.string().min(1, 'Item name is required').max(150),
   sku: z.string().min(1, 'SKU is required').max(50),
-  type: z.nativeEnum(ItemType).default(ItemType.PHYSICAL_PRODUCT),
+  type: z.nativeEnum(ItemType),
   unitPriceCents: z.number().int().min(0, 'Unit price must be non-negative'),
   costPriceCents: z.number().int().min(0).optional(),
+  stockQuantity: z.number().int().min(0),
+  categoryId: z.string().uuid().nullable().optional(),
+  description: z.string().optional(),
+  isActive: z.boolean()
+};
+
+export const createCatalogItemSchema = z.object({
+  ...catalogItemBaseFields,
+  type: z.nativeEnum(ItemType).default(ItemType.PHYSICAL_PRODUCT),
   stockQuantity: z.number().int().min(0).default(0),
   categoryId: z.string().uuid().optional(),
-  description: z.string().optional(),
   isActive: z.boolean().default(true)
 });
 
-export const updateCatalogItemSchema = createCatalogItemSchema.partial();
+// Built from non-defaulted fields so partial PATCH updates never overwrite omitted fields
+export const updateCatalogItemSchema = z.object(catalogItemBaseFields).partial();
 
 export const adjustStockSchema = z.object({
   adjustment: z.number().int().refine((val) => val !== 0, 'Adjustment cannot be zero'),

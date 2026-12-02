@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Request, Response, NextFunction } from 'express';
 import { tenantContextStorage, TenantContextPayload } from '../database/tenant-context';
 import { BadRequestError, UnauthorizedError } from '../errors/app.error';
@@ -37,8 +38,9 @@ export function tenantContextMiddleware() {
       tenantIdentifier = req.query.tenantId;
     }
 
-    // Pass through if public health, docs, or unauthenticated auth routes
+    // Pass through if public root, health, docs, or unauthenticated auth routes
     const isPublicRoute =
+      req.path === '/' ||
       req.path === '/health' ||
       req.path.startsWith('/docs') ||
       req.path.startsWith('/auth') ||
@@ -46,6 +48,7 @@ export function tenantContextMiddleware() {
       req.originalUrl.includes('/api/v1/auth/login') ||
       req.originalUrl.includes('/api/v1/auth/register') ||
       req.originalUrl.includes('/api/v1/auth/refresh') ||
+      req.originalUrl.includes('/api/v1/members/accept-invite') ||
       req.originalUrl.includes('/api/v1/billing/webhook') ||
       req.originalUrl.includes('/api/v1/billing/plans');
 

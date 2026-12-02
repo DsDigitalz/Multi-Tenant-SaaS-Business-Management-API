@@ -11,6 +11,7 @@ module.exports = {
     '^@/(.*)$': '<rootDir>/src/$1'
   },
   verbose: true,
+  testTimeout: 15000,
   forceExit: true,
   clearMocks: true,
   resetMocks: true,

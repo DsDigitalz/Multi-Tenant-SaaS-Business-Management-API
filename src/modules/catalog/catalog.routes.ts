@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { CatalogController } from './catalog.controller';
-import { validateRequest } from '../../middlewares/validate.middleware';
+import { validateRequest, uuidParamSchema } from '../../middlewares/validate.middleware';
 import { authenticateUser } from '../../middlewares/auth.middleware';
 import { requirePermissions } from '../../middlewares/rbac.middleware';
 import { Permissions } from '../../constants/permissions';
@@ -48,26 +48,28 @@ router.get(
 router.get(
   '/items/:id',
   requirePermissions(Permissions.CATALOG_READ),
+  validateRequest({ params: uuidParamSchema }),
   CatalogController.getItemById
 );
 
 router.patch(
   '/items/:id',
   requirePermissions(Permissions.CATALOG_UPDATE),
-  validateRequest({ body: updateCatalogItemSchema }),
+  validateRequest({ params: uuidParamSchema, body: updateCatalogItemSchema }),
   CatalogController.updateItem
 );
 
 router.post(
   '/items/:id/stock',
   requirePermissions(Permissions.CATALOG_UPDATE),
-  validateRequest({ body: adjustStockSchema }),
+  validateRequest({ params: uuidParamSchema, body: adjustStockSchema }),
   CatalogController.adjustStock
 );
 
 router.delete(
   '/items/:id',
   requirePermissions(Permissions.CATALOG_DELETE),
+  validateRequest({ params: uuidParamSchema }),
   CatalogController.deleteItem
 );
 
