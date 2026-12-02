@@ -10,8 +10,8 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# Install libc compatibility layer for Prisma on Alpine Linux
-RUN apk add --no-cache libc6-compat
+# Install libc compatibility layer and OpenSSL for Prisma on Alpine Linux
+RUN apk add --no-cache libc6-compat openssl
 
 # Copy package manifests and TypeScript configuration
 COPY package*.json tsconfig.json ./
@@ -30,7 +30,7 @@ RUN npx prisma generate
 RUN npm run build
 
 # Prune development dependencies to minimize final runtime size
-RUN npm prune --production
+RUN npm prune --omit=dev
 
 # ------------------------------------------------------------------------------
 # Stage 2: Minimal Production Runtime
@@ -42,8 +42,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=4000
 
-# Install runtime dependencies for Prisma engine compatibility on Alpine
-RUN apk add --no-cache libc6-compat
+# Install runtime dependencies and OpenSSL for Prisma engine compatibility on Alpine
+RUN apk add --no-cache libc6-compat openssl
 
 # Create dedicated non-root system user and group for hardened security
 RUN addgroup -S -g 1001 nexus && \
@@ -61,9 +61,9 @@ USER nexus
 # Expose HTTP port
 EXPOSE 4000
 
-# Health check definition
+# Health check definition (respects platform-injected PORT such as Render's 10000)
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD wget --no-verbose --tries=1 --spider http://localhost:4000/health || exit 1
+  CMD sh -c "wget --no-verbose --tries=1 --spider http://localhost:${PORT:-4000}/health || exit 1"
 
 # Launch the production server
 CMD ["node", "dist/server.js"]
